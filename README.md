@@ -105,6 +105,9 @@ redis:
   host: your-redis-host
   port: your-redis-port
   password: your-redis-password
+  # tls defaults to true when omitted, which keeps existing TLS Redis configs working.
+  # Set tls: false for a plain Redis server that does not use TLS.
+  tls: true
 ```
 
 - Run `hakscale pop` on the workers

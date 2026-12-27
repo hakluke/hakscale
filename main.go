@@ -11,13 +11,34 @@ import (
 	"gopkg.in/yaml.v2"
 )
 
-//Config struct holds all configuration data that comes from config.yml or environment variables
+// Config struct holds all configuration data that comes from config.yml or environment variables
 type Config struct {
 	Redis struct {
 		Host     string `yaml:"host" envconfig:"REDIS_HOST"`
 		Port     string `yaml:"port" envconfig:"REDIS_PORT"`
 		Password string `yaml:"password" envconfig:"REDIS_PASSWORD"`
+		// TLS defaults to true when omitted so existing configs keep using TLS.
+		TLS *bool `yaml:"tls" envconfig:"REDIS_TLS"`
 	} `yaml:"redis"`
+}
+
+func redisUsesTLS(cfg *Config) bool {
+	if cfg == nil || cfg.Redis.TLS == nil {
+		return true
+	}
+	return *cfg.Redis.TLS
+}
+
+func redisOptions(cfg *Config) *redis.Options {
+	opts := &redis.Options{
+		Addr:     cfg.Redis.Host + ":" + cfg.Redis.Port,
+		Password: cfg.Redis.Password,
+		DB:       0, // redis databases are deprecated so we will just use the default
+	}
+	if redisUsesTLS(cfg) {
+		opts.TLSConfig = &tls.Config{InsecureSkipVerify: true} // needed for the standard DO redis
+	}
+	return opts
 }
 
 // Global variables
@@ -48,12 +69,7 @@ func main() {
 	}
 
 	// Connect to redis server
-	redisClient = redis.NewClient(&redis.Options{
-		Addr:      config.Redis.Host + ":" + config.Redis.Port,
-		Password:  config.Redis.Password,
-		DB:        0,                                     // redis databases are deprecated so we will just use the default
-		TLSConfig: &tls.Config{InsecureSkipVerify: true}, // needed for the standard DO redis
-	})
+	redisClient = redis.NewClient(redisOptions(config))
 
 	// Check redis server connection
 	_, err = redisClient.Ping().Result()
