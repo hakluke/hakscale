@@ -40,8 +40,7 @@ func pushIt(command string, queue string, parametersString string, test bool, ti
 		fileSlices = append(fileSlices, newFileLines)
 	}
 
-	commands, err := generateCommands(fileSlices, placeholders, command)
-	if err != nil {
+	if err := validateCombinationInputs(fileSlices, placeholders); err != nil {
 		log.Fatal(err)
 	}
 
@@ -53,11 +52,11 @@ func pushIt(command string, queue string, parametersString string, test bool, ti
 	// get the results back and print them
 	go printResults(queueID, &wg, verbose)
 
-	for _, line := range commands {
+	forEachCommand(fileSlices, placeholders, command, func(line string) {
 		// if -test is specified, just print the commands, otherwise push them to redis
 		if test {
 			fmt.Println(line)
-			continue
+			return
 		}
 		// Add before LPush so a fast worker cannot finish and call Done first.
 		wg.Add(1)
@@ -66,7 +65,7 @@ func pushIt(command string, queue string, parametersString string, test bool, ti
 			log.Println("Failed to push job:", err)
 			wg.Done()
 		}
-	}
+	})
 
 	// wait for all results to be returned and printed before exiting
 	wg.Wait()
@@ -93,35 +92,37 @@ func printResults(queueID string, wg *sync.WaitGroup, verbose bool) {
 	}
 }
 
-// generateCommands returns every combination of parameter values substituted into command.
-// Combinations are produced iteratively. The first parameter file is the fastest-changing
-// index, and each file is walked from last line to first so existing 1- and 2-file output
-// order stays the same.
-func generateCommands(fileSlices [][]string, placeholders []string, command string) ([]string, error) {
+func validateCombinationInputs(fileSlices [][]string, placeholders []string) error {
 	if len(fileSlices) == 0 {
-		return nil, fmt.Errorf("no parameter files provided")
+		return fmt.Errorf("no parameter files provided")
 	}
 	if len(fileSlices) != len(placeholders) {
-		return nil, fmt.Errorf("got %d parameter files and %d placeholders", len(fileSlices), len(placeholders))
+		return fmt.Errorf("got %d parameter files and %d placeholders", len(fileSlices), len(placeholders))
 	}
 	for i, lines := range fileSlices {
 		if len(lines) == 0 {
-			return nil, fmt.Errorf("parameter file for %q is empty", placeholders[i])
+			return fmt.Errorf("parameter file for %q is empty", placeholders[i])
 		}
 	}
+	return nil
+}
 
+// forEachCommand yields every combination of parameter values substituted into command.
+// Combinations are produced iteratively and streamed one at a time. The first parameter
+// file is the fastest-changing index, and each file is walked from last line to first so
+// existing 1- and 2-file output order stays the same.
+func forEachCommand(fileSlices [][]string, placeholders []string, command string, fn func(string)) {
 	indices := make([]int, len(fileSlices))
 	for i := range indices {
 		indices[i] = len(fileSlices[i]) - 1
 	}
 
-	var commands []string
 	for {
 		line := command
 		for i := range fileSlices {
 			line = strings.ReplaceAll(line, "_"+placeholders[i]+"_", fileSlices[i][indices[i]])
 		}
-		commands = append(commands, line)
+		fn(line)
 
 		pos := 0
 		for pos < len(indices) {
@@ -136,7 +137,6 @@ func generateCommands(fileSlices [][]string, placeholders []string, command stri
 			break
 		}
 	}
-	return commands, nil
 }
 
 // readLines reads a whole file into memory and returns a slice of its lines.
