@@ -47,7 +47,7 @@ func shellexec(command string, verbose bool) {
 	timeout, err := strconv.Atoi(split[1])
 	if err != nil {
 		log.Println(err)
-		redisClient.LPush(queue, err.Error) // push error to the queue
+		redisClient.LPush(queue, err.Error()) // push error to the queue
 		return
 	}
 	command = split[2]

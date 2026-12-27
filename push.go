@@ -40,14 +40,9 @@ func pushIt(command string, queue string, parametersString string, test bool, ti
 		fileSlices = append(fileSlices, newFileLines)
 	}
 
-	// for each file, figure out how many lines there are. Store lengths of each file in a slice called lengths, and do the same for originalLengths
-	var lengths []int
-	var originalLengths []int
-
-	for i := range fileSlices {
-		length := len(fileSlices[i])
-		lengths = append(lengths, length)
-		originalLengths = append(originalLengths, length)
+	commands, err := generateCommands(fileSlices, placeholders, command)
+	if err != nil {
+		log.Fatal(err)
 	}
 
 	var wg sync.WaitGroup
@@ -58,8 +53,20 @@ func pushIt(command string, queue string, parametersString string, test bool, ti
 	// get the results back and print them
 	go printResults(queueID, &wg, verbose)
 
-	// this is the recursive function that generates all of the command combinations
-	loopThrough(fileSlices, placeholders, command, lengths, originalLengths, test, &wg, queueID, timeout, queue)
+	for _, line := range commands {
+		// if -test is specified, just print the commands, otherwise push them to redis
+		if test {
+			fmt.Println(line)
+			continue
+		}
+		// Add before LPush so a fast worker cannot finish and call Done first.
+		wg.Add(1)
+		// using :::_::: as a separator between the queueID, timeout and command
+		if err := redisClient.LPush(queue, queueID+":::_:::"+strconv.Itoa(timeout)+":::_:::"+line).Err(); err != nil {
+			log.Println("Failed to push job:", err)
+			wg.Done()
+		}
+	}
 
 	// wait for all results to be returned and printed before exiting
 	wg.Wait()
@@ -86,56 +93,50 @@ func printResults(queueID string, wg *sync.WaitGroup, verbose bool) {
 	}
 }
 
-// checks if all elements of a slice are equal to comparator
-func checkIfAll(array []int, comparator int) bool {
-	for _, i := range array {
-		if i != comparator {
-			return false
+// generateCommands returns every combination of parameter values substituted into command.
+// Combinations are produced iteratively. The first parameter file is the fastest-changing
+// index, and each file is walked from last line to first so existing 1- and 2-file output
+// order stays the same.
+func generateCommands(fileSlices [][]string, placeholders []string, command string) ([]string, error) {
+	if len(fileSlices) == 0 {
+		return nil, fmt.Errorf("no parameter files provided")
+	}
+	if len(fileSlices) != len(placeholders) {
+		return nil, fmt.Errorf("got %d parameter files and %d placeholders", len(fileSlices), len(placeholders))
+	}
+	for i, lines := range fileSlices {
+		if len(lines) == 0 {
+			return nil, fmt.Errorf("parameter file for %q is empty", placeholders[i])
 		}
 	}
-	return true
-}
 
-// Recursive function that takes slices of strings, and prints every combination of lines in each file
-func loopThrough(fileSlices [][]string, placeholders []string, command string, lengths []int, originalLengths []int, test bool, wg *sync.WaitGroup, queueID string, timeout int, queue string) {
-	if checkIfAll(lengths, 0) {
-		return
+	indices := make([]int, len(fileSlices))
+	for i := range indices {
+		indices[i] = len(fileSlices[i]) - 1
 	}
-	line := command
 
-	for i, fileSlice := range fileSlices {
-
-		// if the RHS number is 0, finish
-		if lengths[len(lengths)-1] == 0 {
-			return
+	var commands []string
+	for {
+		line := command
+		for i := range fileSlices {
+			line = strings.ReplaceAll(line, "_"+placeholders[i]+"_", fileSlices[i][indices[i]])
 		}
+		commands = append(commands, line)
 
-		// replace the placeholders in the line
-		line = strings.ReplaceAll(line, "_"+placeholders[i]+"_", fileSlice[lengths[i]-1])
-	}
-
-	// if -test is specified, just print the commands, otherwise push them to redis
-	if test {
-		fmt.Println(line)
-	} else {
-		// using :::_::: as a separator between the queueID, timeout and command
-		redisClient.LPush(queue, queueID+":::_:::"+strconv.Itoa(timeout)+":::_:::"+line)
-		wg.Add(1)
-	}
-
-	for i := range lengths {
-		// if our current number is a 0, decrement the number directly to the right, then set this back to the original
-		if lengths[i] == 1 && len(lengths) != i+1 {
-			lengths[i+1] = lengths[i+1] - 1
-			lengths[i] = originalLengths[i]
-			break
-		} else {
-			lengths[i] = lengths[i] - 1
+		pos := 0
+		for pos < len(indices) {
+			if indices[pos] > 0 {
+				indices[pos]--
+				break
+			}
+			indices[pos] = len(fileSlices[pos]) - 1
+			pos++
+		}
+		if pos == len(indices) {
 			break
 		}
 	}
-
-	loopThrough(fileSlices, placeholders, command, lengths, originalLengths, test, wg, queueID, timeout, queue)
+	return commands, nil
 }
 
 // readLines reads a whole file into memory and returns a slice of its lines.
